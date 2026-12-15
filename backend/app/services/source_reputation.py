@@ -438,7 +438,10 @@ def _recommendations(
             "Review recent alignment failures and source anomalies before trusting the IP.",
         ]
     if failed and sender and sender.get("status") == "known":
-        return [f"Fix sender authentication in {sender.get('name')} before enforcement."]
+        return [
+            f"Review the failing rows for {sender.get('name')}: the record evidence shows "
+            "whether they are forwarded or relayed mail or a sender configuration gap."
+        ]
     if failed:
         return ["Fix SPF/DKIM alignment before treating this source as healthy."]
     if listings:

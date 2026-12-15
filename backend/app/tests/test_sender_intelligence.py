@@ -525,3 +525,26 @@ def test_every_sender_gets_a_safe_authorization_decision():
     assert unknown["authorization"]["classification"] == "legitimate"
     assert unknown["authorization"]["secondary_classification"] == "unauthorized"
     assert "does not change DNS" in unknown["authorization"]["summary"]
+
+
+def test_owned_infrastructure_plan_does_not_assume_a_configuration_gap():
+    """A failing row from an owned host may be relayed mail, not missing DNS."""
+    failing = identify_sender(
+        "192.0.2.10",
+        {"dkim_result": "fail", "spf_result": "fail"},
+        hostname="mx1.example.com",
+        domain="example.com",
+    )
+    passing = identify_sender(
+        "192.0.2.10",
+        {"dkim_result": "fail", "spf_result": "pass"},
+        hostname="mx1.example.com",
+        domain="example.com",
+    )
+
+    assert failing["id"] == passing["id"] == "owned-infrastructure"
+    assert failing["authorization"]["title"] == "Confirm this host is yours"
+    assert "forwarded or relayed mail" in failing["authorization"]["summary"]
+    assert "provider-side" not in failing["authorization"]["summary"]
+    assert "already authenticates" in passing["authorization"]["summary"]
+    assert "tightening DMARC" not in failing["remediation_hint"]

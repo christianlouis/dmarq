@@ -15,6 +15,8 @@ from app.services.dmarc_parser import DMARCParser
 from app.services.dns_resolver import get_default_provider
 from app.services.organizations import OrganizationPlanLimitError
 from app.services.ptr_lookup import PtrLookupResult, lookup_ptr_with_fallbacks
+from app.services.record_diagnosis import SEVERITY_INFO as DIAGNOSIS_SEVERITY_INFO
+from app.services.record_diagnosis import diagnose_record
 from app.services.report_persistence import (
     delete_persisted_report,
     hydrate_report_store_from_db,
@@ -639,6 +641,7 @@ class ReportRecordDetail(BaseModel):
     review_status: str = "pass"
     failure_reasons: List[str] = Field(default_factory=list)
     next_steps: List[str] = Field(default_factory=list)
+    diagnosis: Optional[Dict[str, Any]] = None
     source_details: Dict[str, Any] = Field(default_factory=dict)
     reputation: Optional[Dict[str, Any]] = None
     operator_classification: Optional[str] = None
@@ -691,13 +694,28 @@ class ReportDetail(BaseModel):
     enrichment: ReportEnrichmentStatus = Field(default_factory=ReportEnrichmentStatus)
 
 
-def _record_review_guidance(record: Dict[str, Any]) -> Dict[str, Any]:
-    """Return evidence-first operator guidance for one aggregate report row."""
+def _record_review_guidance(
+    record: Dict[str, Any],
+    *,
+    report_domain: Optional[str] = None,
+    policy: Optional[Dict[str, Any]] = None,
+    sender: Optional[Dict[str, Any]] = None,
+    hostname: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Return evidence-first operator guidance for one aggregate report row.
+
+    When the report carries raw authentication results, the row is explained
+    from that evidence (forwarded or relayed mail, broken signature, envelope
+    domain not authorized). Otherwise the generic verdict-based guidance is
+    returned. Rows that passed DMARC on one mechanism are never reported as
+    needing review.
+    """
     disposition = str(record.get("disposition") or "none").lower()
     dkim_result = str(record.get("dkim_result") or "").lower()
     spf_result = str(record.get("spf_result") or "").lower()
     header_from = str(record.get("header_from") or "").lower()
     source_ip = str(record.get("source_ip") or "this source")
+    dmarc_passed = "pass" in {dkim_result, spf_result}
 
     reasons: List[str] = []
     steps: List[str] = []
@@ -712,22 +730,50 @@ def _record_review_guidance(record: Dict[str, Any]) -> Dict[str, Any]:
     if spf_result and spf_result != "pass":
         reasons.append("SPF did not pass for this source.")
         steps.append("Confirm whether this IP is authorized by the domain's SPF policy.")
-    if header_from and "." in header_from:
-        steps.append(f"Confirm that {header_from} is an intended Header From domain.")
 
     if not reasons:
         return {
             "review_status": "pass",
             "failure_reasons": [],
             "next_steps": [],
+            "diagnosis": None,
+        }
+
+    diagnosis = diagnose_record(
+        record,
+        report_domain=report_domain,
+        policy=policy,
+        sender=sender,
+        hostname=hostname,
+    )
+    if diagnosis:
+        # The evidence already answers the generic "check alignment / check SPF" questions.
+        steps = list(diagnosis["steps"])
+    elif header_from and "." in header_from:
+        steps.append(f"Confirm that {header_from} is an intended Header From domain.")
+    diagnosis_view = (
+        {key: diagnosis[key] for key in ("code", "severity", "title", "summary", "evidence")}
+        if diagnosis
+        else None
+    )
+
+    if dmarc_passed:
+        informational = bool(diagnosis) and diagnosis["severity"] == DIAGNOSIS_SEVERITY_INFO
+        return {
+            "review_status": "pass" if informational else "advisory",
+            "failure_reasons": [] if informational else reasons,
+            "next_steps": list(dict.fromkeys(steps)),
+            "diagnosis": diagnosis_view,
         }
 
     steps.append(f"Open the domain sending-source view and review {source_ip} across reports.")
-    steps.append("Only change DNS after confirming whether this is a legitimate sender.")
+    if not diagnosis:
+        steps.append("Only change DNS after confirming whether this is a legitimate sender.")
     return {
         "review_status": "needs_review",
         "failure_reasons": reasons,
         "next_steps": list(dict.fromkeys(steps)),
+        "diagnosis": diagnosis_view,
     }
 
 
@@ -1292,7 +1338,13 @@ async def get_report_by_id(
     record_details = []
     for rec, row, hostname in zip(raw_records, source_rows, hostnames, strict=True):
         ip = str(row.get("source_ip") or "unknown")
-        guidance = _record_review_guidance(rec)
+        guidance = _record_review_guidance(
+            rec,
+            report_domain=report_domain,
+            policy=policy_val if isinstance(policy_val, dict) else None,
+            sender=sender_by_ip.get(ip),
+            hostname=hostname,
+        )
         reputation = reputations_by_ip.get(ip)
         record_details.append(
             ReportRecordDetail(

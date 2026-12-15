@@ -777,8 +777,8 @@ def _owned_infrastructure(
         "reason": "PTR hostname is under the monitored domain.",
         "evidence": [f"PTR hostname matched {hostname}"],
         "remediation_hint": (
-            "Confirm this host is part of your authorized mail estate, then keep SPF and "
-            "DKIM aligned before tightening DMARC."
+            "Confirm this host is part of your authorized mail estate and that mail it "
+            "originates is DKIM-signed with an SPF-aligned envelope sender."
         ),
         "docs_url": None,
     }
@@ -941,14 +941,31 @@ def _with_authorization_plan(
         auth_state = (
             "already authenticates" if dkim_passes or spf_passes else "does not yet authenticate"
         )
-        plan = {
-            "mode": "intended_sender" if known_or_owned else "confirm_ownership",
-            "title": "Allow this intended sender",
-            "summary": (
+        owned = result.get("id") == "owned-infrastructure"
+        if owned and not (dkim_passes or spf_passes):
+            # A host under the monitored domain is not a provider to "set up": failing rows
+            # are often relayed or forwarded mail rather than a DNS gap.
+            summary = (
+                f"This host is under {domain or 'this domain'}, but this mail did not pass "
+                "aligned SPF or DKIM. That can be forwarded or relayed mail rather than a "
+                "configuration gap, so read the record evidence before changing DNS. "
+                "This decision does not change DNS."
+            )
+        elif owned:
+            summary = (
+                f"This host is under {domain or 'this domain'} and {auth_state} as it. "
+                "Record that it is part of your mail estate. This decision does not change DNS."
+            )
+        else:
+            summary = (
                 f"{sender_name} {auth_state} as {domain or 'this domain'}. "
                 "Record that you use it, then complete provider-side domain authentication. "
                 "This decision does not change DNS."
-            ),
+            )
+        plan = {
+            "mode": "intended_sender" if known_or_owned else "confirm_ownership",
+            "title": "Confirm this host is yours" if owned else "Allow this intended sender",
+            "summary": summary,
             "primary_label": "I use this sender",
             "classification": "legitimate",
             "steps": [
