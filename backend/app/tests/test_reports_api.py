@@ -1201,7 +1201,9 @@ def test_get_report_by_id_explains_relayed_mail_from_owned_infrastructure(
     assert relayed["review_status"] == "needs_review"
     assert relayed["diagnosis"]["code"] == "relayed_without_domain_authentication"
     assert relayed["diagnosis"]["severity"] == "action"
-    assert "spoofer.example.net" in relayed["diagnosis"]["summary"]
+    assert relayed["diagnosis"]["evidence"][0] == (
+        "SPF was evaluated for spoofer.example.net: fail."
+    )
     assert not any("Confirm whether this IP is authorized" in s for s in relayed["next_steps"])
 
 
