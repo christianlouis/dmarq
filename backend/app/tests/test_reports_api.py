@@ -1149,6 +1149,62 @@ def test_get_report_by_id_includes_record_review_guidance(
     )
 
 
+def test_get_report_by_id_explains_relayed_mail_from_owned_infrastructure(
+    authed_client: TestClient,
+    db_session,
+):
+    """Rows are explained from raw auth evidence instead of generic SPF/DKIM hints."""
+    workspace = get_or_create_default_workspace(db_session)
+    _persist_parsed_report(
+        db_session,
+        {
+            "domain": "example.com",
+            "report_id": "relayed-evidence-report",
+            "org_name": "google.com",
+            "email": "noreply@example.com",
+            "begin_timestamp": 1782691200,
+            "end_timestamp": 1782777599,
+            "policy": {"p": "reject", "sp": "reject", "pct": "100"},
+            "records": [
+                {
+                    "source_ip": "192.0.2.44",
+                    "count": 1,
+                    "disposition": "none",
+                    "dkim_result": "pass",
+                    "spf_result": "fail",
+                    "header_from": "example.com",
+                    "spf": [{"domain": "bounce.other.example", "scope": "mfrom", "result": "fail"}],
+                    "dkim": [{"domain": "example.com", "selector": "s1", "result": "pass"}],
+                },
+                {
+                    "source_ip": "192.0.2.44",
+                    "count": 2,
+                    "disposition": "quarantine",
+                    "dkim_result": "fail",
+                    "spf_result": "fail",
+                    "header_from": "example.com",
+                    "spf": [{"domain": "spoofer.example.net", "scope": "mfrom", "result": "fail"}],
+                },
+            ],
+            "summary": {"total_count": 3, "passed_count": 1, "failed_count": 2},
+        },
+        workspace_id=workspace.id,
+    )
+
+    response = authed_client.get("/api/v1/reports/relayed-evidence-report")
+
+    assert response.status_code == 200
+    forwarded, relayed = response.json()["records"]
+    assert forwarded["review_status"] == "pass"
+    assert forwarded["failure_reasons"] == []
+    assert forwarded["diagnosis"]["code"] == "spf_other_envelope_dkim_ok"
+    assert relayed["review_status"] == "needs_review"
+    assert relayed["diagnosis"]["code"] == "relayed_without_domain_authentication"
+    assert relayed["diagnosis"]["severity"] == "action"
+    assert "spoofer.example.net" in relayed["diagnosis"]["summary"]
+    assert not any("Confirm whether this IP is authorized" in s for s in relayed["next_steps"])
+
+
 def test_get_report_by_id_restores_saved_sender_decision(
     authed_client: TestClient,
     db_session,

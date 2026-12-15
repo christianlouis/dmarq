@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Report detail now explains failing and mixed rows from the raw authentication
+  evidence in the report: which domain SPF was actually evaluated for, whether a
+  signature for the domain was present, and whether it broke. Forwarded or relayed
+  mail, spoofing through owned infrastructure, a broken signature, and an
+  unauthorized envelope domain each get their own next steps instead of the
+  generic "check SPF / check DKIM selector" hints.
+- Rows that passed DMARC on one mechanism are no longer counted as needing
+  authentication review: they show as "Pass" or "Passed with note".
+- Guidance for owned infrastructure and the report-level reputation
+  recommendation no longer assume a pre-enforcement domain or a provider-side
+  setup gap when the published policy is already enforcing.
 - The backend runtime now builds SQLite from the upstream session-extension
   security-fix tree and installs it as the image's `libsqlite3-0` package,
   avoiding the still-unpatched Debian Trixie package for CVE-2026-50812 and

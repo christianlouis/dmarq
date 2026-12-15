@@ -459,12 +459,19 @@ function reportDetailApp(reportId = '') {
 
         reviewStatusClass(status) {
             if (status === 'needs_review') return 'bg-yellow-100 text-yellow-800';
+            if (status === 'advisory') return 'bg-blue-100 text-blue-800';
             return 'bg-green-100 text-green-800';
         },
 
         reviewStatusLabel(status) {
             if (status === 'needs_review') return 'Needs review';
+            if (status === 'advisory') return 'Passed with note';
             return 'Pass';
+        },
+
+        recordDiagnosis(record) {
+            const diagnosis = record?.diagnosis;
+            return diagnosis && typeof diagnosis === 'object' ? diagnosis : {};
         },
 
         senderStatusClass(status) {
