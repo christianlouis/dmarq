@@ -147,6 +147,7 @@ from app.services.remediation_readiness import (
     repair_readiness_for_stage,
 )
 from app.services.report_persistence import (
+    delete_persisted_domain,
     domain_reports_and_timeline_from_db,
     domain_summaries_from_db,
     domain_summary_from_db,
@@ -9864,13 +9865,8 @@ async def delete_domain(
         )
 
     # Perform deletion with cleanup
-    domain_row = workspace_domain_query(db, workspace).filter(Domain.name == domain_id).first()
-    deleted_from_db = False
-    if domain_row is not None:
-        db.delete(domain_row)
-        deleted_from_db = True
-    if deleted_from_db:
-        db.commit()
+    deleted_from_db = delete_persisted_domain(db, domain_id, workspace_id=workspace.id)
+    db.commit()
     deleted = store.delete_domain_with_cleanup(domain_id) or deleted_from_db
 
     if not deleted:
