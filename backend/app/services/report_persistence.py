@@ -3,13 +3,26 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import case, distinct, func, or_
+from sqlalchemy import case, distinct, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import get_settings, uses_legacy_demo_fixtures
-from app.models.domain import Domain
-from app.models.report import DMARCReport, DomainSourceDailyProjection, ReportRecord
+from app.models.alert import AlertHistory, MailHealthIncident
+from app.models.delivery_event import DeliveryEvent
+from app.models.dns_cache import DNSCache, DNSRecordChange, DNSRecordSnapshot
+from app.models.dns_posture_snapshot import DomainDNSPostureCurrent, DomainDNSPostureSnapshot
+from app.models.dns_zone_baseline import DNSZoneBaseline
+from app.models.domain import Domain, UserDomain
+from app.models.health_score_snapshot import HealthScoreSnapshot
+from app.models.report import (
+    DMARCReport,
+    DomainSourceDailyProjection,
+    ForensicReport,
+    ReportRecord,
+    TLSReport,
+    TLSReportFailure,
+)
 from app.models.workspace import Workspace
 from app.services.demo_data import seed_demo_report_store
 from app.services.dns_posture_snapshots import request_dns_posture_refresh
@@ -629,13 +642,53 @@ def delete_persisted_report(
     return True
 
 
-def delete_persisted_domain(db: Session, domain_name: str) -> bool:
-    """Delete a domain row and cascaded report data."""
-    domain = db.query(Domain).filter(Domain.name == domain_name).first()
+def delete_persisted_domain(db: Session, domain_name: str, *, workspace_id: int) -> bool:
+    """Delete a workspace domain with everything stored for it.
+
+    Child rows are removed in bulk and in foreign-key order: no foreign key to
+    ``domains`` cascades in the database, and loading every report to let the ORM
+    cascade would read the domain's whole archive. The caller commits.
+    """
+    domain = (
+        db.query(Domain)
+        .filter(Domain.name == domain_name, Domain.workspace_id == workspace_id)
+        # Wait for an import that is storing a report for this domain.
+        .with_for_update()
+        .first()
+    )
     if domain is None:
         return False
-    db.query(DomainSourceDailyProjection).filter(
-        DomainSourceDailyProjection.domain_id == domain.id
-    ).delete(synchronize_session=False)
-    db.delete(domain)
+
+    def remove(model: Any, *conditions: Any) -> None:
+        db.query(model).filter(*conditions).delete(synchronize_session=False)
+
+    db.flush()
+    reports = select(DMARCReport.id).where(DMARCReport.domain_id == domain.id)
+    tls_reports = select(TLSReport.id).where(TLSReport.domain_id == domain.id)
+    remove(ReportRecord, ReportRecord.report_id.in_(reports))
+    remove(TLSReportFailure, TLSReportFailure.report_id.in_(tls_reports))
+    for model in (
+        DMARCReport,
+        TLSReport,
+        ForensicReport,
+        DomainSourceDailyProjection,
+        DomainDNSPostureCurrent,
+        DomainDNSPostureSnapshot,
+        UserDomain,
+    ):
+        remove(model, model.domain_id == domain.id)
+
+    # These tables have no foreign key. Domain names are unique across
+    # workspaces, so rows without a workspace belong to this domain as well.
+    for model in (AlertHistory, DNSCache, DNSRecordSnapshot, DNSRecordChange):
+        remove(model, model.domain == domain_name)
+    for model in (DeliveryEvent, DNSZoneBaseline, MailHealthIncident):
+        remove(model, model.workspace_id == workspace_id, model.domain == domain_name)
+    remove(
+        HealthScoreSnapshot,
+        HealthScoreSnapshot.workspace_id == workspace_id,
+        HealthScoreSnapshot.domain_name == domain_name,
+    )
+    remove(Domain, Domain.id == domain.id)
+    db.expire_all()
     return True
