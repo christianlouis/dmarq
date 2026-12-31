@@ -108,7 +108,8 @@ def test_delete_removes_every_linked_row_and_no_other_domain(
 ):
     filled = linked_domains
 
-    assert authed_client.delete(f"/api/v1/domains/{GONE}").status_code == 204
+    response = authed_client.delete(f"/api/v1/domains/{GONE}")
+    assert response.status_code == 204
 
     for table in _domain_tables():
         assert _rows(db_session, table, filled[GONE]) == 0, table.name
