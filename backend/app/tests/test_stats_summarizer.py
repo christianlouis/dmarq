@@ -459,6 +459,39 @@ class TestStatsSummarizerGlobal:
         assert new_sources[0]["source_ip"] == "203.0.113.21"
         assert new_sources[0]["message_count"] == 7
 
+    def test_source_known_for_another_domain_is_still_new(self, db_session, summarizer):
+        _seed_new_source_records(db_session)
+        other = Domain(name="other.example")
+        db_session.add(other)
+        db_session.flush()
+        report = DMARCReport(
+            domain_id=other.id,
+            report_id="other.example-old-source",
+            org_name="google.com",
+            begin_date=_timestamp_days_ago(10),
+            end_date=_timestamp_days_ago(10) + 3600,
+            policy="none",
+        )
+        db_session.add(report)
+        db_session.flush()
+        db_session.add(
+            ReportRecord(
+                report_id=report.id,
+                source_ip="203.0.113.21",
+                count=3,
+                disposition="none",
+                dkim="pass",
+                spf="pass",
+            )
+        )
+        db_session.commit()
+
+        changes = summarizer._get_change_summary(db_session, days=7)
+        new_sources = [item for item in changes if item["type"] == "new_source"]
+        assert [(item["domain"], item["source_ip"]) for item in new_sources] == [
+            ("example.com", "203.0.113.21")
+        ]
+
     def test_new_source_is_filtered_before_candidate_limit(self, db_session, summarizer):
         domain = _seed_new_source_records(db_session)
         noisy_report = DMARCReport(

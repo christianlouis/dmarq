@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import case, func
+from sqlalchemy import case, func, tuple_
 from sqlalchemy.orm import Session, aliased
 
 from app.core.redaction import sanitize_for_log
@@ -820,16 +820,16 @@ class StatsSummarizer:
             current_query = current_query.filter(DMARCReport.begin_date < int(end_ts))
         previous_report = aliased(DMARCReport)
         previous_record = aliased(ReportRecord)
-        previous_source_exists = (
-            db.query(previous_record.id)
+        # Uncorrelated on purpose: a correlated NOT EXISTS re-reads a domain's
+        # report history for every current record and takes seconds on archives.
+        # Both columns are NOT NULL, so NOT IN is equivalent here.
+        previous_sources = (
+            db.query(previous_report.domain_id, previous_record.source_ip)
             .join(previous_report, previous_record.report_id == previous_report.id)
-            .filter(
-                previous_report.domain_id == DMARCReport.domain_id,
-                previous_record.source_ip == ReportRecord.source_ip,
-                previous_report.begin_date < cutoff_ts,
-            )
-            .exists()
+            .filter(previous_report.begin_date < cutoff_ts)
         )
+        if domain_db_id is not None:
+            previous_sources = previous_sources.filter(previous_report.domain_id == domain_db_id)
 
         if domain_db_id is not None:
             current_query = current_query.filter(DMARCReport.domain_id == domain_db_id)
@@ -837,7 +837,11 @@ class StatsSummarizer:
             current_query = current_query.filter(Domain.workspace_id == workspace_id)
 
         current_sources = (
-            current_query.filter(~previous_source_exists)
+            current_query.filter(
+                tuple_(DMARCReport.domain_id, ReportRecord.source_ip).not_in(
+                    previous_sources.distinct()
+                )
+            )
             .group_by(Domain.name, ReportRecord.source_ip)
             .order_by(func.sum(ReportRecord.count).desc())
             .limit(max(1, int(limit)))
